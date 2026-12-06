@@ -25,16 +25,19 @@ const QUICK_CITIES = [
 const TRANSITOUS_BASE = "https://api.transitous.org";
 const FAV_STORAGE_KEY = "bayern_oepnv_favorites_v1";
 const PREFS_STORAGE_KEY = "bayern_oepnv_prefs_v1";
+const LAST_LOC_STORAGE_KEY = "bayern_oepnv_last_loc_v1";
 
 const state = {
   mode: "nearby", // "nearby" | "stop"
-  coords: { lat: 49.4456, lon: 11.0822, source: "fallback", label: "Nürnberg" },
+  coords: { lat: 49.4456, lon: 11.0822, source: "fallback", label: "Nürnberg", accuracy: null },
   selectedStop: null,
   activeCategory: "ALL",
   groupBy: "category", // "category" | "stop"
   showClockTime: true,
   stopsData: [],
   currentCity: "",
+  currentDistrict: "",
+  gpsErrorReason: "",
   weather: null,
   updatedAt: null,
   sourceName: "",
@@ -545,6 +548,47 @@ async function transitousDepartures(stop) {
   return { stop, departures: deduplicateAndSort(raw) };
 }
 
+async function reverseGeocode(lat, lon) {
+  try {
+    const url = `${TRANSITOUS_BASE}/api/v1/reverse-geocode?place=${lat.toFixed(5)},${lon.toFixed(5)}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const list = await res.json();
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const areas = Array.isArray(list[0].areas) ? list[0].areas : [];
+    const byLevel = (lvl) =>
+      areas.find(
+        (a) =>
+          a &&
+          a.adminLevel === lvl &&
+          a.name &&
+          !/^landkreis\b/i.test(String(a.name).trim())
+      );
+
+    const cityObj = byLevel(8) || byLevel(6) || byLevel(7);
+    const city = cityObj ? normalizeCity(cityObj.name) : "";
+
+    let district = "";
+    for (const lvl of [11, 9, 10]) {
+      const cand = areas.find((a) => a && a.adminLevel === lvl && a.name);
+      if (cand) {
+        const clean = cleanText(cand.name);
+        if (
+          clean &&
+          clean.length <= 22 &&
+          clean.toLowerCase() !== city.toLowerCase()
+        ) {
+          district = clean;
+          break;
+        }
+      }
+    }
+    return { city, district };
+  } catch (e) {
+    return null;
+  }
+}
+
 async function fetchTransitousNearby(lat, lon) {
   let stops = await transitousNearbyStops(lat, lon, 700);
   if (stops.length === 0) stops = await transitousNearbyStops(lat, lon, 2000);
@@ -606,7 +650,9 @@ async function loadData() {
       }
       state.stopsData = [group];
       state.currentCity = s.city || "";
+      state.currentDistrict = "";
     } else {
+      const geoPromise = reverseGeocode(state.coords.lat, state.coords.lon);
       const defasRes = await tryDefasNearby(state.coords.lat, state.coords.lon);
       if (defasRes) {
         state.stopsData = defasRes.stopsData;
@@ -617,6 +663,20 @@ async function loadData() {
         state.stopsData = tRes.stopsData;
         state.currentCity = tRes.currentCity;
         state.sourceName = tRes.sourceName;
+      }
+      const geo = await geoPromise;
+      if (geo && geo.city) {
+        state.currentCity = geo.city;
+        state.currentDistrict = geo.district || "";
+        // Haltestellen-Stadtinfo für U-Bahn-Farben (z. B. München vs. Nürnberg) nachpflegen
+        for (const g of state.stopsData) {
+          if (!g.stop.city) g.stop.city = geo.city;
+          for (const d of g.departures) {
+            if (!d.stopCity) d.stopCity = geo.city;
+          }
+        }
+      } else {
+        state.currentDistrict = "";
       }
     }
 
@@ -631,34 +691,101 @@ async function loadData() {
   }
 }
 
-function requestGPS(silentFallback) {
+function saveLastLocation(lat, lon) {
+  try {
+    localStorage.setItem(
+      LAST_LOC_STORAGE_KEY,
+      JSON.stringify({ lat, lon, ts: Date.now() })
+    );
+  } catch (e) {}
+}
+
+function loadLastLocation() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LAST_LOC_STORAGE_KEY) || "null");
+    if (saved && typeof saved.lat === "number" && typeof saved.lon === "number") {
+      return saved;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function getPositionPromise(options) {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+async function requestGPS(silentFallback, forceFresh) {
   if (!navigator.geolocation) {
     state.coords.source = "fallback";
+    state.gpsErrorReason = "Browser unterstützt keinen Standort.";
     loadData();
     return;
   }
-  el.locationTitle.textContent = "GPS wird gesucht…";
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
+
+  state.gpsErrorReason = "";
+  el.locationTitle.textContent = "Standort wird ermittelt…";
+
+  try {
+    let pos;
+    try {
+      // Erst hochgenaues GPS versuchen (auf iPhone i. d. R. 10–30 m genau)
+      pos = await getPositionPromise({
+        enableHighAccuracy: true,
+        timeout: 9000,
+        maximumAge: forceFresh ? 0 : 15000,
+      });
+    } catch (highAccErr) {
+      // Wenn der Nutzer die Berechtigung verweigert hat (code 1), direkt abbrechen
+      if (highAccErr && highAccErr.code === 1) throw highAccErr;
+      // Sonst schneller WLAN/Netzwerk-Fallback (z. B. in Gebäuden / am PC)
+      pos = await getPositionPromise({
+        enableHighAccuracy: false,
+        timeout: 6000,
+        maximumAge: forceFresh ? 0 : 60000,
+      });
+    }
+
+    state.mode = "nearby";
+    state.selectedStop = null;
+    state.coords = {
+      lat: pos.coords.latitude,
+      lon: pos.coords.longitude,
+      source: "gps",
+      label: "",
+      accuracy: typeof pos.coords.accuracy === "number" ? Math.round(pos.coords.accuracy) : null,
+    };
+    saveLastLocation(state.coords.lat, state.coords.lon);
+    loadData();
+  } catch (err) {
+    if (err && err.code === 1) {
+      state.gpsErrorReason = "Standortfreigabe wurde blockiert (iPhone: Einstellungen → Datenschutz → Ortungsdienste → Safari-Websites).";
+    } else {
+      state.gpsErrorReason = "GPS-Position konnte gerade nicht ermittelt werden.";
+    }
+    const cached = loadLastLocation();
+    if (cached) {
       state.mode = "nearby";
       state.selectedStop = null;
       state.coords = {
-        lat: pos.coords.latitude,
-        lon: pos.coords.longitude,
-        source: "gps",
+        lat: cached.lat,
+        lon: cached.lon,
+        source: "cache",
         label: "",
+        accuracy: null,
       };
-      loadData();
-    },
-    () => {
+    } else {
       state.coords.source = "fallback";
-      if (!silentFallback) {
-        el.locationTitle.textContent = `${state.coords.label || "Nürnberg"} (Standard)`;
-      }
-      loadData();
-    },
-    { enableHighAccuracy: false, timeout: 6000, maximumAge: 60000 }
-  );
+    }
+    if (!silentFallback) {
+      el.locationTitle.textContent =
+        state.coords.source === "cache"
+          ? "Letzter Standort"
+          : `${state.coords.label || "Nürnberg"} (Demo)`;
+    }
+    loadData();
+  }
 }
 
 // ================= RENDERING =================
@@ -673,9 +800,20 @@ function renderHeader() {
     el.locationTitle.textContent = state.selectedStop.name;
     el.locDot.classList.remove("warn");
   } else {
-    const cityLabel = state.currentCity || state.coords.label || "In der Nähe";
-    el.locationTitle.textContent =
-      state.coords.source === "gps" ? cityLabel : `${cityLabel} (Demo)`;
+    const cityBase = state.currentCity || state.coords.label || "In der Nähe";
+    const placeLabel =
+      state.currentDistrict && state.currentCity
+        ? `${state.currentCity} · ${state.currentDistrict}`
+        : cityBase;
+    if (state.coords.source === "gps") {
+      el.locationTitle.textContent = placeLabel;
+    } else if (state.coords.source === "cache") {
+      el.locationTitle.textContent = `${placeLabel} (zuletzt)`;
+    } else if (state.coords.source === "manual") {
+      el.locationTitle.textContent = placeLabel;
+    } else {
+      el.locationTitle.textContent = `${placeLabel} (Demo)`;
+    }
     el.locDot.classList.toggle("warn", state.coords.source !== "gps");
   }
 
@@ -858,9 +996,12 @@ function renderContent() {
   }
 
   if (state.coords.source !== "gps" && state.mode === "nearby") {
+    const reasonText =
+      state.gpsErrorReason ||
+      "Tippe oben auf den Standort für GPS oder wähle eine Stadt:";
     html += `
       <div class="notice-card">
-        GPS ist im Browser nicht aktiv – wähle eine bayerische Stadt oder tippe oben links auf den Standort:
+        ${escapeHtml(reasonText)}
         ${renderQuickCitiesHtml()}
       </div>`;
   }
@@ -885,7 +1026,7 @@ function renderAll() {
 }
 
 // ================= EVENTS =================
-el.gpsBtn.addEventListener("click", () => requestGPS(false));
+el.gpsBtn.addEventListener("click", () => requestGPS(false, true));
 el.refreshBtn.addEventListener("click", () => loadData());
 
 el.viewCatBtn.addEventListener("click", () => {

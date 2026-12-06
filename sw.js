@@ -1,11 +1,11 @@
-const CACHE_NAME = "mia-san-wo-v5";
+const CACHE_NAME = "mia-san-wo-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./style.css?v=5",
-  "./app.js?v=5",
+  "./style.css?v=6",
+  "./app.js?v=6",
   "./manifest.json",
-  "./icon.svg?v=5",
+  "./icon.svg?v=6",
 ];
 
 self.addEventListener("install", (event) => {
