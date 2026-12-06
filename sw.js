@@ -1,11 +1,11 @@
-const CACHE_NAME = "mia-san-wo-v3";
+const CACHE_NAME = "mia-san-wo-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
-  "./style.css",
-  "./app.js",
+  "./style.css?v=4",
+  "./app.js?v=4",
   "./manifest.json",
-  "./icon.svg",
+  "./icon.svg?v=4",
 ];
 
 self.addEventListener("install", (event) => {
@@ -28,7 +28,6 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  // API-Aufrufe immer live aus dem Netz laden
   if (
     url.origin !== self.location.origin ||
     url.pathname.includes("/api/")
@@ -36,10 +35,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: "no-cache" })
       .then((res) => {
-        const clone = res.clone();
-        caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+        if (res && res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone));
+        }
         return res;
       })
       .catch(() => caches.match(event.request))
