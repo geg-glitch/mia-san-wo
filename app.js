@@ -218,21 +218,52 @@ function getStatusClass(dep) {
   return "st-on";
 }
 
-function mapTransitousProduct(mode, line) {
+function cleanStopDisplay(name, currentCity) {
+  let cleaned = cleanText(name);
+  if (currentCity) {
+    const esc = currentCity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const stripped = cleaned
+      .replace(new RegExp(`^${esc}(?:,\\s+|\\s+)`, "i"), "")
+      .replace(new RegExp(`\\s*\\(${esc}\\)\\s*$`, "i"), "")
+      .trim();
+    if (
+      stripped.length >= 4 &&
+      !/^(hbf|bf|bahnhof|ost|west|nord|süd|mitte)\b/i.test(stripped)
+    ) {
+      cleaned = stripped;
+    }
+  }
+  return cleaned;
+}
+
+function mapTransitousProduct(mode, line, agencyName) {
   const m = String(mode || "").toUpperCase();
   const l = String(line || "").trim();
-  if (/^(ICE|IC|EC|ECE|RJ|RJX|NJ|FLX)\b/i.test(l) || m === "HIGHSPEED_RAIL" || m === "LONG_DISTANCE") {
-    return "Fern";
+  const ag = String(agencyName || "").trim();
+
+  // 1. Linienpräfixe sind am zuverlässigsten (auch bei fehlerhaften DELFI-routeTypes)
+  if (/^(ICE|IC|EC|ECE|RJ|RJX|NJ|EN|FLX|WB)\b/i.test(l)) return "Fern";
+  if (/^U\d/i.test(l) || /u-bahn/i.test(ag)) return "UBahn";
+  if (/^S\d/i.test(l) || /s-bahn/i.test(ag)) return "SBahn";
+  if (/^(RE|RB|BRB|ALX|AG|MEX|OPB|EB|STB|WFB|MRB|BOB|BLB|FEX)\b/i.test(l)) {
+    return "RBahn";
   }
-  if (m === "SUBWAY" || /^U\d/i.test(l)) return "UBahn";
-  if (m === "METRO" || m === "SUBURBAN" || /^S\d/i.test(l)) return "SBahn";
+
+  // 2. Betreibername korrigiert fehlerhafte DELFI-Modi (z. B. "Bus Nürnberg" mit mode=TRAM)
+  if (/\b(bus|omnibus|stadtbus|regionalbus|rufbus|ast|sev)\b/i.test(ag)) {
+    return "Bus";
+  }
+  if (/\b(tram|straßenbahn|strassenbahn|stadtbahn)\b/i.test(ag)) {
+    return "Tram";
+  }
+
+  // 3. Fallback auf GTFS/Transitous-Mode
+  if (m === "SUBWAY") return "UBahn";
+  if (m === "METRO" || m === "SUBURBAN") return "SBahn";
   if (m === "TRAM") return "Tram";
-  if (
-    m === "REGIONAL_RAIL" ||
-    m === "REGIONAL_FAST_RAIL" ||
-    m === "RAIL" ||
-    /^(RE|RB|BRB|ALX|AG|MEX|OPB|EB|STB)\b/i.test(l)
-  ) {
+  if (m === "BUS" || m === "COACH") return "Bus";
+  if (m === "HIGHSPEED_RAIL" || m === "LONG_DISTANCE") return "Fern";
+  if (m === "REGIONAL_RAIL" || m === "REGIONAL_FAST_RAIL" || m === "RAIL") {
     return "RBahn";
   }
   return "Bus";
@@ -438,10 +469,11 @@ async function transitousNearbyStops(lat, lon, radiusMeters) {
     .filter((s) => s && s.stopId && s.name)
     .map((s) => {
       const dist = Math.round(haversineMeters(lat, lon, s.lat, s.lon));
+      const city = guessCityFromName(s.name);
       return {
         id: s.stopId,
-        name: cleanText(s.name),
-        city: guessCityFromName(s.name),
+        name: cleanStopDisplay(s.name, city),
+        city,
         lat: s.lat,
         lon: s.lon,
         distance: dist,
@@ -490,7 +522,9 @@ async function transitousDepartures(stop) {
       const actual = new Date(it.place.departure || it.place.scheduledDeparture);
       const diffMin = Math.max(0, Math.floor((actual - now) / 60000));
       const delayMin = Math.round((actual - planned) / 60000);
-      const line = cleanText(it.routeShortName || it.displayName || "?");
+      const line = cleanText(it.routeShortName || it.displayName || "?")
+        .replace(/\s*\(\d+\)\s*$/, "")
+        .trim();
       return {
         stopId: stop.id,
         stopName: stop.name,
@@ -499,7 +533,7 @@ async function transitousDepartures(stop) {
         walkMin: stop.walkMin,
         line,
         direction: cleanDirection(it.headsign || "", stop.city),
-        product: mapTransitousProduct(it.mode, line),
+        product: mapTransitousProduct(it.mode, line, it.agencyName),
         diffMin,
         delayMin,
         hasLive: Boolean(it.realTime),
