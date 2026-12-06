@@ -342,7 +342,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.toolbar-right {
+  display: inline-flex;
+  align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .segmented {
@@ -378,11 +385,30 @@ body {
   border: none;
   background: transparent;
   color: var(--accent);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
   font-family: inherit;
-  padding: 5px 4px;
+  padding: 5px 2px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.more-btn {
+  width: 100%;
+  border: none;
+  border-top: 0.5px solid var(--separator);
+  background: transparent;
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  padding: 10px 14px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.more-btn:active {
+  background: var(--fill);
 }
 
 .mini-btn:active {

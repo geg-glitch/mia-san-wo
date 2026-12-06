@@ -27,12 +27,15 @@ const FAV_STORAGE_KEY = "bayern_oepnv_favorites_v1";
 const PREFS_STORAGE_KEY = "bayern_oepnv_prefs_v1";
 const LAST_LOC_STORAGE_KEY = "bayern_oepnv_last_loc_v1";
 
+const RADIUS_OPTIONS = [600, 1200, 2500];
+
 const state = {
   mode: "nearby", // "nearby" | "stop"
   coords: { lat: 49.4456, lon: 11.0822, source: "fallback", label: "Nürnberg", accuracy: null },
   selectedStop: null,
   activeCategory: "ALL",
   groupBy: "category", // "category" | "stop"
+  searchRadius: 1200,
   showClockTime: true,
   stopsData: [],
   currentCity: "",
@@ -64,6 +67,7 @@ const el = {
   categoryBar: document.getElementById("categoryBar"),
   viewCatBtn: document.getElementById("viewCatBtn"),
   viewStopBtn: document.getElementById("viewStopBtn"),
+  radiusBtn: document.getElementById("radiusBtn"),
   timeModeBtn: document.getElementById("timeModeBtn"),
   content: document.getElementById("content"),
   statusText: document.getElementById("statusText"),
@@ -80,6 +84,7 @@ function loadPrefs() {
     const p = JSON.parse(localStorage.getItem(PREFS_STORAGE_KEY) || "{}");
     if (p.groupBy === "stop" || p.groupBy === "category") state.groupBy = p.groupBy;
     if (typeof p.showClockTime === "boolean") state.showClockTime = p.showClockTime;
+    if (RADIUS_OPTIONS.includes(p.searchRadius)) state.searchRadius = p.searchRadius;
   } catch (e) {}
 }
 
@@ -90,6 +95,7 @@ function savePrefs() {
       JSON.stringify({
         groupBy: state.groupBy,
         showClockTime: state.showClockTime,
+        searchRadius: state.searchRadius,
       })
     );
   } catch (e) {}
@@ -355,13 +361,17 @@ async function fetchWeather(lat, lon) {
 async function tryDefasNearby(lat, lon) {
   if (state.defasProxyAvailable === false) return null;
   try {
-    let stops = await defasCoord(lat, lon, 600);
-    if (stops.length === 0) stops = await defasCoord(lat, lon, 2000);
+    const baseRadius = state.searchRadius || 1200;
+    let stops = await defasCoord(lat, lon, baseRadius);
+    if (stops.length < 4 && baseRadius < 2500) {
+      const expanded = await defasCoord(lat, lon, Math.max(baseRadius * 2, 2000));
+      if (expanded.length > stops.length) stops = expanded;
+    }
     state.defasProxyAvailable = true;
 
-    const candidates = stops.slice(0, 6);
+    const candidates = stops.slice(0, 10);
     const groups = await Promise.all(candidates.map((s) => defasDepartures(s)));
-    const active = groups.filter((g) => g.departures.length > 0).slice(0, 5);
+    const active = groups.filter((g) => g.departures.length > 0).slice(0, 8);
     const city = active.length > 0 ? active[0].stop.city : stops[0] ? stops[0].city : "";
     return { stopsData: active, currentCity: city, sourceName: "DEFAS Bayern" };
   } catch (e) {
@@ -376,7 +386,7 @@ async function defasCoord(lat, lon, radius) {
     outputFormat: "rapidJSON",
     coord: `${lon.toFixed(6)}:${lat.toFixed(6)}:WGS84[dd.ddddd]`,
     coordOutputFormat: "WGS84[dd.ddddd]",
-    max: "12",
+    max: "18",
     inclFilter: "1",
     radius_1: String(radius),
     type_1: "STOP",
@@ -416,7 +426,7 @@ async function defasDepartures(stop) {
     name_dm: stop.id,
     mode: "direct",
     useRealtime: "1",
-    limit: "30",
+    limit: "40",
   });
   const res = await fetch(`./api/defas?${qs.toString()}`);
   if (!res.ok) return { stop, departures: [] };
@@ -487,14 +497,14 @@ async function transitousNearbyStops(lat, lon, radiusMeters) {
     .filter((s) => s.distance <= radiusMeters)
     .sort((a, b) => a.distance - b.distance);
 
-  // Bahnsteige derselben Haltestelle zusammenfassen
+  // Bahnsteige derselben Haltestelle zusammenfassen (nur bei gleichem Namen oder < 65 m)
   const unique = [];
   for (const stop of sorted) {
     const norm = stop.name.toLowerCase();
     const dup = unique.find(
       (u) =>
         u.name.toLowerCase() === norm ||
-        (haversineMeters(u.lat, u.lon, stop.lat, stop.lon) < 85 &&
+        (haversineMeters(u.lat, u.lon, stop.lat, stop.lon) < 65 &&
           u.name.toLowerCase().slice(0, 8) === norm.slice(0, 8))
     );
     if (!dup) unique.push(stop);
@@ -511,7 +521,7 @@ function guessCityFromName(name) {
 }
 
 async function transitousDepartures(stop) {
-  const url = `${TRANSITOUS_BASE}/api/v1/stoptimes?stopId=${encodeURIComponent(stop.id)}&n=30&radius=60`;
+  const url = `${TRANSITOUS_BASE}/api/v1/stoptimes?stopId=${encodeURIComponent(stop.id)}&n=60&radius=80`;
   const res = await fetch(url);
   if (!res.ok) return { stop, departures: [] };
   const data = await res.json();
@@ -590,11 +600,15 @@ async function reverseGeocode(lat, lon) {
 }
 
 async function fetchTransitousNearby(lat, lon) {
-  let stops = await transitousNearbyStops(lat, lon, 700);
-  if (stops.length === 0) stops = await transitousNearbyStops(lat, lon, 2000);
-  const candidates = stops.slice(0, 6);
+  const baseRadius = state.searchRadius || 1200;
+  let stops = await transitousNearbyStops(lat, lon, baseRadius);
+  if (stops.length < 4 && baseRadius < 2500) {
+    const expanded = await transitousNearbyStops(lat, lon, Math.max(baseRadius * 2, 2000));
+    if (expanded.length > stops.length) stops = expanded;
+  }
+  const candidates = stops.slice(0, 10);
   const groups = await Promise.all(candidates.map((s) => transitousDepartures(s)));
-  const active = groups.filter((g) => g.departures.length > 0).slice(0, 5);
+  const active = groups.filter((g) => g.departures.length > 0).slice(0, 8);
   const city = (active[0] && active[0].stop.city) || (stops[0] && stops[0].city) || "";
   return { stopsData: active, currentCity: city, sourceName: "Transitous Live" };
 }
@@ -828,6 +842,18 @@ function renderHeader() {
 
   el.viewCatBtn.classList.toggle("active", state.groupBy === "category");
   el.viewStopBtn.classList.toggle("active", state.groupBy === "stop");
+  if (el.radiusBtn) {
+    if (state.mode === "stop") {
+      el.radiusBtn.textContent = "+ Umgebung";
+      el.radiusBtn.title = "Alle Haltestellen rund um diese Haltestelle anzeigen";
+    } else {
+      el.radiusBtn.textContent =
+        state.searchRadius >= 1000
+          ? `${(state.searchRadius / 1000).toFixed(1).replace(".", ",")} km`
+          : `${state.searchRadius} m`;
+      el.radiusBtn.title = "Suchradius umschalten (600 m / 1,2 km / 2,5 km)";
+    }
+  }
   el.timeModeBtn.textContent = state.showClockTime ? "Uhrzeit" : "Minuten";
 }
 
@@ -941,12 +967,16 @@ function renderContent() {
     for (const cat of order) {
       const list = allDeps.filter((d) => d.product === cat.key);
       if (list.length === 0) continue;
-      const limit = state.activeCategory === "ALL" ? 6 : 15;
+      const limit = state.activeCategory === "ALL" ? 8 : 25;
       const shown = list.slice(0, limit);
-      const multiStop = new Set(shown.map((d) => d.stopId)).size > 1;
+      const multiStop = new Set(list.map((d) => d.stopId)).size > 1;
       const rightInfo = multiStop
         ? `${new Set(list.map((d) => d.stopId)).size} Haltestellen`
         : `${shown[0].stopName}${shown[0].stopDistance ? " · " + formatDistance(shown[0].stopDistance) : ""}`;
+      const moreHtml =
+        state.activeCategory === "ALL" && list.length > limit
+          ? `<button class="more-btn" data-open-cat="${cat.key}" type="button">Alle ${list.length} ${cat.label}-Abfahrten anzeigen</button>`
+          : "";
 
       html += `
         <section class="section-group">
@@ -960,6 +990,7 @@ function renderContent() {
             <div class="dep-list">
               ${shown.map((d) => renderDepartureRow(d, multiStop)).join("")}
             </div>
+            ${moreHtml}
           </div>
         </section>`;
     }
@@ -1043,6 +1074,27 @@ el.viewStopBtn.addEventListener("click", () => {
   renderContent();
 });
 
+el.radiusBtn.addEventListener("click", () => {
+  if (state.mode === "stop" && state.selectedStop && typeof state.selectedStop.lat === "number") {
+    state.coords = {
+      lat: state.selectedStop.lat,
+      lon: state.selectedStop.lon,
+      source: "manual",
+      label: state.selectedStop.city || state.selectedStop.name,
+      accuracy: null,
+    };
+    state.mode = "nearby";
+    state.selectedStop = null;
+    loadData();
+    return;
+  }
+  const idx = RADIUS_OPTIONS.indexOf(state.searchRadius);
+  state.searchRadius = RADIUS_OPTIONS[(idx + 1) % RADIUS_OPTIONS.length];
+  savePrefs();
+  renderHeader();
+  loadData();
+});
+
 el.timeModeBtn.addEventListener("click", () => {
   state.showClockTime = !state.showClockTime;
   savePrefs();
@@ -1074,6 +1126,14 @@ el.content.addEventListener("click", (e) => {
   if (starBtn) {
     const group = state.stopsData.find((g) => g.stop.id === starBtn.dataset.starStop);
     if (group) toggleFavorite(group.stop);
+    return;
+  }
+  const openCatBtn = e.target.closest("[data-open-cat]");
+  if (openCatBtn) {
+    state.activeCategory = openCatBtn.dataset.openCat;
+    renderCategoryBar();
+    renderContent();
+    window.scrollTo({ top: 0, behavior: "smooth" });
     return;
   }
   const cityBtn = e.target.closest("[data-city-idx]");
