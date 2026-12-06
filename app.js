@@ -447,7 +447,14 @@ async function defasDepartures(stop) {
         Boolean(ev.isCancelled) ||
         (Array.isArray(ev.realtimeStatus) &&
           ev.realtimeStatus.some((st) => String(st).toUpperCase().includes("CANCEL")));
+      const tripCode =
+        (ev.transportation.properties && ev.transportation.properties.tripCode) || "";
+      const tripId =
+        ev.transportation.id && tripCode
+          ? `${ev.transportation.id}|${tripCode}`
+          : "";
       return {
+        tripId,
         stopId: stop.id,
         stopName: stop.name,
         stopCity: stop.city,
@@ -539,6 +546,7 @@ async function transitousDepartures(stop) {
         .replace(/\s*\(\d+\)\s*$/, "")
         .trim();
       return {
+        tripId: it.tripId || "",
         stopId: stop.id,
         stopName: stop.name,
         stopCity: stop.city,
@@ -774,9 +782,14 @@ async function requestGPS(silentFallback, forceFresh) {
     loadData();
   } catch (err) {
     if (err && err.code === 1) {
-      state.gpsErrorReason = "Standortfreigabe wurde blockiert (iPhone: Einstellungen → Datenschutz → Ortungsdienste → Safari-Websites).";
+      state.gpsErrorReason =
+        "Standort für diese Website blockiert. In Safari links neben der Adresse auf das Symbol → Website-Einstellungen → Standort → „Erlauben“ (und Link nicht im WhatsApp-Browser, sondern in Safari öffnen).";
+    } else if (err && err.code === 3) {
+      state.gpsErrorReason =
+        "GPS-Abfrage hat zu lange gedauert. Tippe unten auf „Standort jetzt ermitteln“.";
     } else {
-      state.gpsErrorReason = "GPS-Position konnte gerade nicht ermittelt werden.";
+      state.gpsErrorReason =
+        "Standort konnte gerade nicht ermittelt werden. Prüfe in den iPhone-Einstellungen die Ortungsdienste für Safari.";
     }
     const cached = loadLastLocation();
     if (cached) {
@@ -803,10 +816,27 @@ async function requestGPS(silentFallback, forceFresh) {
 }
 
 // ================= RENDERING =================
-function getAllDepartures() {
-  return state.stopsData
-    .flatMap((g) => g.departures)
-    .sort((a, b) => a.actualTime - b.actualTime);
+function getAllDepartures(dedupeTrips) {
+  const flat = state.stopsData.flatMap((g) => g.departures);
+  if (!dedupeTrips) {
+    return flat.sort((a, b) => a.actualTime - b.actualTime);
+  }
+  // In der Kategorien-Ansicht dieselbe Fahrt (tripId) nur an der nächstgelegenen Haltestelle zeigen
+  const byTrip = new Map();
+  const noTrip = [];
+  for (const dep of flat) {
+    if (!dep.tripId) {
+      noTrip.push(dep);
+      continue;
+    }
+    const prev = byTrip.get(dep.tripId);
+    const curDist = typeof dep.stopDistance === "number" ? dep.stopDistance : Infinity;
+    const prevDist = prev && typeof prev.stopDistance === "number" ? prev.stopDistance : Infinity;
+    if (!prev || curDist < prevDist) {
+      byTrip.set(dep.tripId, dep);
+    }
+  }
+  return [...byTrip.values(), ...noTrip].sort((a, b) => a.actualTime - b.actualTime);
 }
 
 function renderHeader() {
@@ -876,7 +906,7 @@ function renderFavorites() {
 }
 
 function renderCategoryBar() {
-  const allDeps = getAllDepartures();
+  const allDeps = getAllDepartures(state.groupBy === "category");
   const counts = { ALL: allDeps.length };
   for (const d of allDeps) {
     counts[d.product] = (counts[d.product] || 0) + 1;
@@ -945,7 +975,7 @@ function renderContent() {
     return;
   }
 
-  const allDeps = getAllDepartures().filter(
+  const allDeps = getAllDepartures(state.groupBy === "category").filter(
     (d) => state.activeCategory === "ALL" || d.product === state.activeCategory
   );
 
@@ -1029,10 +1059,13 @@ function renderContent() {
   if (state.coords.source !== "gps" && state.mode === "nearby") {
     const reasonText =
       state.gpsErrorReason ||
-      "Tippe oben auf den Standort für GPS oder wähle eine Stadt:";
+      "Aktuell wird kein Live-GPS verwendet. Tippe unten für deinen echten Standort oder wähle eine Stadt:";
     html += `
       <div class="notice-card">
-        ${escapeHtml(reasonText)}
+        <div>${escapeHtml(reasonText)}</div>
+        <div class="notice-actions">
+          <button class="primary-btn" data-retry-gps="1" type="button">Standort jetzt ermitteln</button>
+        </div>
         ${renderQuickCitiesHtml()}
       </div>`;
   }
@@ -1064,6 +1097,7 @@ el.viewCatBtn.addEventListener("click", () => {
   state.groupBy = "category";
   savePrefs();
   renderHeader();
+  renderCategoryBar();
   renderContent();
 });
 
@@ -1071,6 +1105,7 @@ el.viewStopBtn.addEventListener("click", () => {
   state.groupBy = "stop";
   savePrefs();
   renderHeader();
+  renderCategoryBar();
   renderContent();
 });
 
@@ -1122,6 +1157,11 @@ el.favoritesBar.addEventListener("click", (e) => {
 });
 
 el.content.addEventListener("click", (e) => {
+  const retryGpsBtn = e.target.closest("[data-retry-gps]");
+  if (retryGpsBtn) {
+    requestGPS(false, true);
+    return;
+  }
   const starBtn = e.target.closest("[data-star-stop]");
   if (starBtn) {
     const group = state.stopsData.find((g) => g.stop.id === starBtn.dataset.starStop);
@@ -1198,6 +1238,19 @@ el.searchResults.addEventListener("click", (e) => {
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".search-wrap")) {
     el.searchResults.classList.add("hidden");
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (
+    state.mode === "nearby" &&
+    state.coords.source !== "gps" &&
+    state.coords.source !== "manual"
+  ) {
+    requestGPS(true, true);
+  } else if (!state.loading) {
+    loadData();
   }
 });
 

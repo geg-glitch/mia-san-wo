@@ -591,6 +591,28 @@ body {
   color: var(--late);
 }
 
+.notice-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
+}
+
+.primary-btn {
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+
+.primary-btn:active {
+  opacity: 0.7;
+}
+
 .quick-cities {
   display: flex;
   flex-wrap: wrap;
