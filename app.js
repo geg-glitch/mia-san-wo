@@ -5,13 +5,13 @@
  */
 
 const CATEGORIES = [
-  { key: "ALL", label: "Alle", icon: "✨" },
-  { key: "UBahn", label: "U-Bahn", icon: "🚇" },
-  { key: "SBahn", label: "S-Bahn", icon: "🚆" },
-  { key: "Tram", label: "Tram", icon: "🚋" },
-  { key: "Bus", label: "Bus", icon: "🚌" },
-  { key: "RBahn", label: "Regio", icon: "🚆" },
-  { key: "Fern", label: "Fern", icon: "🚄" },
+  { key: "ALL", label: "Alle" },
+  { key: "UBahn", label: "U-Bahn" },
+  { key: "SBahn", label: "S-Bahn" },
+  { key: "Tram", label: "Tram" },
+  { key: "Bus", label: "Bus" },
+  { key: "RBahn", label: "Regio" },
+  { key: "Fern", label: "Fern" },
 ];
 
 const QUICK_CITIES = [
@@ -647,9 +647,9 @@ function renderHeader() {
 
   if (state.weather) {
     el.weatherPill.classList.remove("hidden");
-    el.weatherIcon.textContent = weatherEmoji(state.weather.code);
     el.weatherTemp.textContent = `${state.weather.temp}°`;
-    el.weatherRain.textContent = `☂ ${state.weather.rainProb}%`;
+    el.weatherRain.textContent =
+      state.weather.rainProb > 0 ? `${state.weather.rainProb}%` : "";
   } else {
     el.weatherPill.classList.add("hidden");
   }
@@ -689,8 +689,8 @@ function renderCategoryBar() {
     const isActive = state.activeCategory === cat.key;
     return `
       <button class="chip ${isActive ? "active" : ""}" data-cat="${cat.key}" role="tab" aria-selected="${isActive}" type="button">
-        <span>${cat.icon} ${cat.label}</span>
-        ${count > 0 ? `<span class="chip-count">${count}</span>` : ""}
+        <span>${cat.label}</span>
+        ${count > 0 && cat.key !== "ALL" ? `<span class="chip-count">${count}</span>` : ""}
       </button>`;
   }).join("");
 }
@@ -736,7 +736,7 @@ function renderQuickCitiesHtml() {
     <div class="quick-cities">
       ${QUICK_CITIES.map(
         (c, idx) =>
-          `<button class="chip" data-city-idx="${idx}" type="button">📍 ${escapeHtml(c.name)}</button>`
+          `<button class="chip" data-city-idx="${idx}" type="button">${escapeHtml(c.name)}</button>`
       ).join("")}
     </div>`;
 }
@@ -777,15 +777,17 @@ function renderContent() {
         : `${shown[0].stopName}${shown[0].stopDistance ? " · " + formatDistance(shown[0].stopDistance) : ""}`;
 
       html += `
-        <section class="card">
-          <div class="card-header">
-            <div class="card-title-wrap">
-              <span class="card-title">${cat.icon} ${cat.label}</span>
+        <section class="section-group">
+          <div class="section-header">
+            <div class="section-title-wrap">
+              <span class="section-title">${cat.label}</span>
             </div>
-            <div class="card-meta">${escapeHtml(rightInfo)}</div>
+            <div class="section-meta">${escapeHtml(rightInfo)}</div>
           </div>
-          <div class="dep-list">
-            ${shown.map((d) => renderDepartureRow(d, multiStop)).join("")}
+          <div class="card">
+            <div class="dep-list">
+              ${shown.map((d) => renderDepartureRow(d, multiStop)).join("")}
+            </div>
           </div>
         </section>`;
     }
@@ -798,22 +800,24 @@ function renderContent() {
       const shown = list.slice(0, state.mode === "stop" ? 18 : 8);
       const saved = isFavorite(group.stop.id);
       const distStr = group.stop.distance
-        ? `${formatDistance(group.stop.distance)} · ca. ${group.stop.walkMin} Min.`
+        ? `${formatDistance(group.stop.distance)} · ${group.stop.walkMin} Min.`
         : "";
 
       html += `
-        <section class="card">
-          <div class="card-header">
-            <div class="card-title-wrap">
+        <section class="section-group">
+          <div class="section-header">
+            <div class="section-title-wrap">
               <button class="star-btn ${saved ? "saved" : ""}" data-star-stop="${escapeHtml(group.stop.id)}" type="button" title="Als Favorit speichern">
                 ${saved ? "★" : "☆"}
               </button>
-              <span class="card-title">${escapeHtml(group.stop.name)}</span>
+              <span class="section-title">${escapeHtml(group.stop.name)}</span>
             </div>
-            <div class="card-meta">${escapeHtml(distStr)}</div>
+            <div class="section-meta">${escapeHtml(distStr)}</div>
           </div>
-          <div class="dep-list">
-            ${shown.map((d) => renderDepartureRow(d, false)).join("")}
+          <div class="card">
+            <div class="dep-list">
+              ${shown.map((d) => renderDepartureRow(d, false)).join("")}
+            </div>
           </div>
         </section>`;
     }
@@ -835,7 +839,7 @@ function updateFooterAge() {
   const sec = Math.max(0, Math.floor((Date.now() - state.updatedAt.getTime()) / 1000));
   const age = sec < 60 ? `vor ${sec} Sek.` : `vor ${Math.floor(sec / 60)} Min.`;
   el.statusText.textContent = `Stand ${formatClock(state.updatedAt)} · ${age}`;
-  el.sourceTag.textContent = state.sourceName;
+  el.sourceTag.textContent = state.sourceName ? `· ${state.sourceName}` : "";
 }
 
 function renderAll() {
