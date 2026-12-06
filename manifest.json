@@ -1,7 +1,7 @@
 {
-  "name": "Bayern ÖPNV Live",
-  "short_name": "Bayern ÖPNV",
-  "description": "Live-Abfahrten in ganz Bayern nach Kategorien (U-Bahn, S-Bahn, Tram, Bus, Bahn)",
+  "name": "Mia San Wo?",
+  "short_name": "Mia San Wo?",
+  "description": "Mia San Wo? – Live-Abfahrten in ganz Bayern nach Kategorien (U-Bahn, S-Bahn, Tram, Bus, Bahn)",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0F172A",

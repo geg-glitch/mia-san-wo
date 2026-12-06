@@ -1,4 +1,4 @@
-const CACHE_NAME = "bayern-oepnv-v1";
+const CACHE_NAME = "mia-san-wo-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
